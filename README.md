@@ -1,4 +1,4 @@
-Proposed solution details - https://docs.google.com/document/d/1H9iBHOUo-DxjXVHIbuHGcFhOiLCdhyu_p5ek8Bvi4eQ/edit?usp=sharing
+Proposed solution details - https://docs.google.com/document/d/1iT5MjyGeGwM8nVkE8rHLhFULIbla51f7MTbxYFSnWcs/edit?usp=sharing
 
 This work is extention of the problem posed in the paper : https://arxiv.org/abs/2305.15596
 
