@@ -1,16 +1,16 @@
-Proposed solution details - https://docs.google.com/document/d/1iT5MjyGeGwM8nVkE8rHLhFULIbla51f7MTbxYFSnWcs/edit?usp=sharing
+Proposed solution details - https://docs.google.com/document/d/1H9iBHOUo-DxjXVHIbuHGcFhOiLCdhyu_p5ek8Bvi4eQ/edit?usp=sharing
 
 This work is extention of the problem posed in the paper : https://arxiv.org/abs/2305.15596
 
 This repository contains a benchmark for Greedy exploration, DMAR(original paper), and
 capacity-aware CA-DMAR-R (The proposed solution).
 
-Requirements
+## Requirements
 
 - CMake 3.16 or newer
 - A C++17 compiler
 
-Run the complete experiment
+## Run the complete experiment
 
 From the repository root:
 
@@ -40,7 +40,7 @@ Each command uses:
 - exhausted-agent mode 1
 - current SOAC policy and capacity-weighted assignment
 
-Mode definitions
+## Mode definitions
 
 The exhausted-agent mode controls what an agent does after its remaining
 capacity reaches zero:
@@ -55,14 +55,14 @@ constraint: an exhausted agent is not dispatched for task completion or task
 movement, but remains available to contribute observations and map
 aggregation.
 
-The SOAC mode controls cluster membership behavior:
+## The SOAC mode controls cluster membership behavior:
 
 - mode 0: current capacity-aware SOAC policy
 - mode 1: communication-only membership for exhausted agents
 - mode 2: original-style membership with eligible agents planning tasks
 - mode 3: original-style membership with all cluster members planning
 
-The assignment mode controls task assignment:
+## The assignment mode controls task assignment:
 
 - mode 0: capacity-weighted assignment
 - mode 1: greedy capacity-constrained assignment
@@ -101,7 +101,7 @@ The defaults can be changed without editing the script:
 
 The benchmark can take a long time, especially for 30x30 maps.
 
-Meaning of rounds
+## Meaning of rounds
 
 One round is one actual simulation step. During a round the simulator forms
 clusters, aggregates local maps, assigns eligible agents, computes controls,
@@ -110,7 +110,58 @@ moves the agents, and completes tasks at their new positions.
 The rollout horizon contains hypothetical future simulations. Those
 hypothetical steps do not increment the reported rounds.
 
-Important CSV fields
+## Algorithm pseudocode
+
+The following summarizes one real simulation round. `DMAR-LE` uses the
+exhausted-agent leader restriction but skips CA-DMAR-R's capacity-pressure
+joining and capacity-weighted task assignment.
+
+    while unresolved tasks remain and round limit is not reached:
+        elect leaders from agents that see tasks
+        for CA-DMAR-R and DMAR-LE, exclude agents with zero capacity as leaders
+        create one cluster per elected leader
+
+        repeat for psi recruitment iterations:
+            for each unclustered agent:
+                find clusters that are within communication range
+                    and below the child limit
+                if one or more clusters are joinable:
+                    DMAR-LE: choose the lowest leader ID
+                    CA-DMAR-R: choose the highest task-pressure cluster
+                    add the agent to the chosen cluster
+
+        for each remaining unclustered agent that sees multiple clusters:
+            merge those clusters, retaining the lowest leader ID
+
+        for each cluster:
+            aggregate the members' locally observed maps
+            collect known unresolved tasks reachable by eligible members
+
+            if CA-DMAR-R:
+                initialize an empty task route at each agent's position
+                while tasks and provisional capacity remain:
+                    compute each task's insertion-cost deltas
+                    prioritize single-agent tasks, then larger regret
+                    assign the selected task to the agent minimizing
+                        insertion_delta * (current_total_capacity /
+                                           agent_provisional_capacity)^alpha
+                    insert the task into that agent's temporary route
+                    decrement provisional agent capacity
+
+            run sequential rollout with the cluster's current task knowledge
+            choose the next control for each planned agent
+
+        choose exploration controls for unclustered agents
+        execute one movement step for all agents
+        complete tasks reached by agents with remaining capacity
+        update observations and repeat
+
+The temporary task routes in CA-DMAR-R guide assignment; they are not executed
+as fixed paths. The rollout simulates ahead, but only its selected next-step
+controls are applied in each real round. During the special cluster-merging
+phase above, the merge rule uses leader ID rather than capacity pressure.
+
+## Important CSV fields
 
 - movement_cost: total agent-cell movements during a run
 - rounds: actual simulation steps used
@@ -127,7 +178,7 @@ Important CSV fields
 An agent with zero remaining capacity can still participate in clustering and
 map aggregation. It must not be dispatched for task completion or movement.
 
-Current results
+## Current results
 
 The EDA notebook (`benchmark_eda.ipynb`) analyzes the nine benchmark files:
 12,960 rows, 45 independent map layouts (15 per map side), eight sensing
@@ -184,7 +235,7 @@ across alpha in all 0.5- and 1-task-per-agent scenarios; only 2-tasks-per-agent
 scenarios differ. This benchmark therefore does not test the capacity-weighted
 score.
 
-Additional experiments
+## Additional experiments
 
 The following focused experiments use different map sizes, agent counts,
 capacity profiles, or numbers of layouts than the main protocol.
