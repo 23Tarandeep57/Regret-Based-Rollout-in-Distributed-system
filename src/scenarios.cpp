@@ -86,8 +86,8 @@ std::vector<Position> task_candidates(
             };
             return distance(left) < distance(right);
         });
-        const std::size_t sample_pool = std::min(
-            cells.size(), std::max(config.task_count, config.task_count * 3));
+        const std::size_t sample_pool =
+            config.task_count > cells.size() / 3 ? cells.size() : config.task_count * 3;
         cells.resize(sample_pool);
     }
     return cells;

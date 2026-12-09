@@ -4,7 +4,6 @@
 #include "dmar/state.hpp"
 
 #include <cstddef>
-#include <limits>
 #include <vector>
 
 namespace dmar {
@@ -25,12 +24,6 @@ struct Assignment {
     double regret = 0.0;
     std::vector<Position> route_before;
     std::vector<Position> route_after;
-};
-
-struct RegretTask {
-    Position task;
-    double regret = 0.0;
-    std::size_t eligible_agents = 0;
 };
 
 double task_regret(const std::vector<double>& deltas);

@@ -2,7 +2,7 @@
 
 #include <algorithm>
 #include <array>
-#include <limits>
+#include <cstdlib>
 #include <queue>
 
 namespace dmar {
@@ -36,6 +36,13 @@ void GridEnvironment::add_task(Position position) {
 
 bool GridEnvironment::has_task(Position position) const noexcept {
     return in_bounds(position) && tasks_[index(position)];
+}
+
+bool GridEnvironment::has_task_in_view(Position center, int radius) const {
+    for (const Position cell : view(center, radius)) {
+        if (has_task(cell)) return true;
+    }
+    return false;
 }
 
 bool GridEnvironment::remove_task(Position position) noexcept {

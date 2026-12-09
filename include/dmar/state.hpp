@@ -42,4 +42,6 @@ private:
     std::vector<bool> observed_;
 };
 
+std::size_t movement_cost(const SimulationState& before, const SimulationState& after);
+
 }  // namespace dmar

@@ -123,7 +123,7 @@ int main(int argc, char** argv) {
     const int ratio_count = custom_tasks_per_agent > 0.0 ? 1 : 3;
     const int total_configs = total_sizes * ratio_count * instances * max_sensing_radius;
     std::cerr << "DMAR benchmark\n"
-              << "  grid sizes: 10.." << max_side << "\n"
+              << "  grid sizes: " << min_side << ".." << max_side << "\n"
               << "  instances/ratio: " << instances << "\n"
               << "  runs/instance: " << runs << "\n"
               << "  sensing radii: 1.." << max_sensing_radius << "\n"
@@ -135,6 +135,7 @@ int main(int argc, char** argv) {
               << "  configurations: " << total_configs << "\n";
     std::cout << "algorithm,side,instance,run,sensing_radius,agent_count,task_count,"
                  "task_agent_ratio,seed,movement_cost,completed_tasks,unresolved_tasks,rounds,"
+                 "planning_epochs,rollout_invocations,map_aggregations,task_assignments,runtime_ms,"
                  "initial_capacity,remaining_capacity,capacity_violations,alpha,"
                  "execution_capacity_violations,rejected_assignments,simulated_capacity_rejections,"
                  "eligible_movement,exhausted_movement,task_serving_movement,exploration_movement,"
@@ -151,10 +152,8 @@ int main(int argc, char** argv) {
             const double ratio = custom_tasks_per_agent > 0.0
                 ? custom_tasks_per_agent
                 : task_agent_ratios[ratio_index];
-            const std::string custom_ratio_label =
-                "1:" + std::to_string(static_cast<int>(custom_tasks_per_agent));
-            const char* ratio_label = custom_tasks_per_agent > 0.0
-                ? custom_ratio_label.c_str()
+            const std::string ratio_label = custom_tasks_per_agent > 0.0
+                ? "1:" + std::to_string(static_cast<int>(custom_tasks_per_agent))
                 : ratio_labels[ratio_index];
             const int agent_count = custom_agent_count > 0 ? custom_agent_count : side;
             const auto task_count = static_cast<std::size_t>(std::lround(agent_count * ratio));
@@ -197,11 +196,14 @@ int main(int argc, char** argv) {
                     side * 100000 + instance * 1000 + ratio_index * 100);
                 SimulationState state = generate_scenario(scenario);
                 int attempts = 0;
-                while (!solvable(state) && attempts++ < 1000) {
+                bool is_solvable = solvable(state);
+                while (!is_solvable && attempts < 1000) {
+                    ++attempts;
                     ++scenario.seed;
                     state = generate_scenario(scenario);
+                    is_solvable = solvable(state);
                 }
-                if (!solvable(state)) {
+                if (!is_solvable) {
                     std::cerr << "unable to generate a solvable instance after 1000 attempts\n";
                     return EXIT_FAILURE;
                 }
@@ -249,7 +251,11 @@ int main(int argc, char** argv) {
                                       << task_count << ',' << ratio_label << ','
                                       << config.seed << ',' << metrics.movement_cost << ','
                                       << metrics.completed_tasks << ',' << metrics.unresolved_tasks << ','
-                                      << metrics.rounds << ',' << metrics.initial_capacity << ','
+                                      << metrics.rounds << ',' << metrics.planning_epochs << ','
+                                      << metrics.rollout_invocations << ','
+                                      << metrics.map_aggregations << ','
+                                      << metrics.task_assignments << ',' << metrics.runtime_ms << ','
+                                      << metrics.initial_capacity << ','
                                       << metrics.remaining_capacity << ',' << metrics.capacity_violations
                                       << ',' << alpha << ','
                                       << metrics.execution_capacity_violations << ','

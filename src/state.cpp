@@ -1,5 +1,6 @@
 #include "dmar/state.hpp"
 
+#include <algorithm>
 #include <utility>
 
 namespace dmar {
@@ -56,6 +57,15 @@ std::size_t SimulationState::observed_traversable_cells() const noexcept {
         }
     }
     return count;
+}
+
+std::size_t movement_cost(const SimulationState& before, const SimulationState& after) {
+    std::size_t moved = 0;
+    const std::size_t agent_count = std::min(before.agents().size(), after.agents().size());
+    for (std::size_t index = 0; index < agent_count; ++index) {
+        if (before.agents()[index].position != after.agents()[index].position) ++moved;
+    }
+    return moved;
 }
 
 }  // namespace dmar

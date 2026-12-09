@@ -21,6 +21,12 @@ struct Position {
     }
 };
 
+struct PositionLess {
+    bool operator()(Position left, Position right) const {
+        return left.row != right.row ? left.row < right.row : left.column < right.column;
+    }
+};
+
 class GridEnvironment {
 public:
     GridEnvironment(int rows, int columns);
@@ -32,6 +38,7 @@ public:
     void set_obstacle(Position position, bool blocked = true);
     void add_task(Position position);
     bool has_task(Position position) const noexcept;
+    bool has_task_in_view(Position center, int radius) const;
     bool remove_task(Position position) noexcept;
     std::size_t unresolved_tasks() const noexcept;
     std::vector<Position> legal_moves(Position position) const;

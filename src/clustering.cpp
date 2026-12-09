@@ -3,7 +3,6 @@
 
 #include <algorithm>
 #include <cstdlib>
-#include <map>
 #include <set>
 #include <utility>
 
@@ -13,13 +12,6 @@ namespace {
 
 int distance(Position left, Position right) {
     return std::abs(left.row - right.row) + std::abs(left.column - right.column);
-}
-
-bool sees_task(const SimulationState& state, const Agent& agent) {
-    for (const Position cell : state.environment().view(agent.position, agent.sensing_radius)) {
-        if (state.environment().has_task(cell)) return true;
-    }
-    return false;
 }
 
 struct ClusterLoad {
@@ -53,16 +45,19 @@ std::vector<Cluster> form_soac_clusters(
 
     // Leader election. With capacity_leaders an exhausted agent can neither be a leader nor
     // disqualify a neighbour from leading (it can still be recruited below).
-    const auto eligible_leader = [&](const Agent& agent) {
-        if (capacity_leaders && !agent.can_perform_task()) return false;
-        return sees_task(state, agent);
-    };
+    std::vector<bool> eligible_leaders(state.agents().size(), false);
+    for (std::size_t index = 0; index < state.agents().size(); ++index) {
+        const Agent& agent = state.agents()[index];
+        eligible_leaders[index] =
+            (!capacity_leaders || agent.can_perform_task()) &&
+            state.environment().has_task_in_view(agent.position, agent.sensing_radius);
+    }
     std::vector<std::size_t> leaders;
     for (std::size_t index = 0; index < state.agents().size(); ++index) {
-        if (!eligible_leader(state.agents()[index])) continue;
+        if (!eligible_leaders[index]) continue;
         bool disqualified = false;
         for (std::size_t other = 0; other < state.agents().size(); ++other) {
-            if (other == index || !eligible_leader(state.agents()[other])) continue;
+            if (other == index || !eligible_leaders[other]) continue;
             if (distance(state.agents()[index].position, state.agents()[other].position) <=
                     state.agents()[index].communication_radius &&
                 state.agents()[other].id > state.agents()[index].id) {
@@ -169,13 +164,18 @@ std::vector<Cluster> form_soac_clusters(
 void aggregate_local_maps(const SimulationState& state, std::vector<Cluster>& clusters) {
     for (Cluster& cluster : clusters) {
         cluster.map_cells.clear();
+        ClusterLoad load;
+        std::set<std::pair<int, int>> tasks;
         for (const std::size_t index : cluster.agent_indices) {
             const Agent& agent = state.agents()[index];
+            load.residual_capacity += std::max(0, agent.remaining_capacity);
             for (const Position cell : state.environment().view(agent.position, agent.sensing_radius)) {
                 cluster.map_cells[cell] = state.environment().traversable(cell);
+                if (state.environment().has_task(cell)) tasks.emplace(cell.row, cell.column);
             }
         }
-        const ClusterLoad load = cluster_load(state, cluster.agent_indices);
+        load.known_unresolved = tasks.size();
+        load.pressure = cluster_pressure(load.known_unresolved, load.residual_capacity);
         cluster.residual_capacity = load.residual_capacity;
         cluster.known_unresolved = load.known_unresolved;
         cluster.pressure = load.pressure;
