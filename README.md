@@ -118,9 +118,9 @@ steps do not increment the reported rounds and do not cap trajectory execution.
 Same as life :<
 Regret measures how much a task depends on its best agent. For each task, the algorithm estimates the extra route cost of assigning it to each eligible agent.
 
-Task	Extra cost for A	Extra cost for B	Regret
-X	        4	                    5	            1
-Y	        2	                    12	            10
+| Task |	Extra | cost for A |	Extra cost for B |	Regret |
+| X	        | 4	                    | 5	            | 1 |
+| Y	        | 2	                    | 12	        | 10 |
 
 Task Y has higher regret: A is much better for it, so the algorithm assigns Y first to A. That leaves B available for X. If X went to A first, Y might be forced onto B, making the total estimated cost much higher.
 
