@@ -3,23 +3,13 @@
 #include <algorithm>
 #include <chrono>
 #include <iostream>
-#include <limits>
+#include <optional>
 #include <random>
-#include <sstream>
-#include <string>
 #include <utility>
 
 namespace dmar {
 
 namespace {
-
-bool task_in_view(
-    const SimulationState& state, const Agent& agent) {
-    for (const Position cell : state.environment().view(agent.position, agent.sensing_radius)) {
-        if (state.environment().has_task(cell)) return true;
-    }
-    return false;
-}
 
 Control greedy_control(
     const SimulationState& state, std::size_t index, const std::vector<Position>& known_tasks,
@@ -81,14 +71,6 @@ Control frontier_step_impl(const SimulationState& state, std::size_t agent_index
     return state.environment().shortest_step(agent.position, best).value_or(agent.position);
 }
 
-double step_cost(const SimulationState& before, const SimulationState& after) {
-    double cost = 0.0;
-    for (std::size_t index = 0; index < before.agents().size(); ++index) {
-        if (before.agents()[index].position != after.agents()[index].position) cost += 1.0;
-    }
-    return cost;
-}
-
 }  // namespace
 
 Control deterministic_frontier_step(const SimulationState& state, std::size_t agent_index) {
@@ -96,6 +78,7 @@ Control deterministic_frontier_step(const SimulationState& state, std::size_t ag
 }
 
 Metrics run_simulation(SimulationState state, const SimulatorConfig& config) {
+    const auto simulation_start = std::chrono::steady_clock::now();
     Metrics metrics;
     std::mt19937 random(config.seed);
     const bool capacity_aware = config.algorithm == Algorithm::CA_DMAR_RW;
@@ -126,32 +109,35 @@ Metrics run_simulation(SimulationState state, const SimulatorConfig& config) {
         for (const Agent& agent : current.agents()) total += std::max(0, agent.remaining_capacity);
         return total;
     };
-    for (int round = 0; round < config.max_rounds && state.environment().unresolved_tasks() > 0; ++round) {
+    const bool execute_planned_trajectories =
+        config.algorithm != Algorithm::GreedyExploration;
+    int round = 0;
+    while (round < config.max_rounds && state.environment().unresolved_tasks() > 0) {
         // Capacity exhaustion is a termination condition: nobody can complete another task.
         if (capacity_aware && total_remaining_capacity(state) == 0) break;
+        ++metrics.planning_epochs;
         std::vector<Cluster> clusters = form_soac_clusters(
             state, config.psi, config.child_limit, capacity_leaders, pressure_guided);
         if (had_clusters && clusters.empty()) ++metrics.cluster_dissolutions;
         had_clusters = !clusters.empty();
         aggregate_local_maps(state, clusters);
+        metrics.map_aggregations += clusters.size();
         std::vector<bool> clustered(state.agents().size(), false);
-        std::vector<int> member_cluster_ids(state.agents().size(), 0);
-        std::vector<bool> map_contributors(state.agents().size(), false);
-        for (const Cluster& cluster : clusters) {
-            ++metrics.rounds_with_clusters;
-            metrics.max_cluster_size = std::max(metrics.max_cluster_size, cluster.agent_indices.size());
-            for (const std::size_t member : cluster.agent_indices) {
-                ++metrics.cluster_memberships;
-                ever_clustered[member] = true;
-                if (!state.agents()[member].can_perform_task())
-                    ++metrics.exhausted_cluster_memberships;
-            }
-            for (const std::size_t index : cluster.agent_indices) {
-                member_cluster_ids[index] = cluster.leader_id;
-                map_contributors[index] = true;
+        std::vector<int> member_cluster_ids;
+        std::vector<bool> map_contributors;
+        if (config.debug_logging) {
+            member_cluster_ids.assign(state.agents().size(), 0);
+            map_contributors.assign(state.agents().size(), false);
+            for (const Cluster& cluster : clusters) {
+                for (const std::size_t index : cluster.agent_indices) {
+                    member_cluster_ids[index] = cluster.leader_id;
+                    map_contributors[index] = true;
+                }
             }
         }
         std::vector<Control> round_controls(state.agents().size());
+        std::vector<std::vector<Control>> agent_trajectories(agent_count);
+        std::size_t execution_steps = 1;
         for (std::size_t index = 0; index < state.agents().size(); ++index) {
             round_controls[index] = state.agents()[index].position;
         }
@@ -196,10 +182,9 @@ Metrics run_simulation(SimulationState state, const SimulatorConfig& config) {
             std::vector<std::vector<Position>> assigned_tasks(state.agents().size());
             if (config.algorithm == Algorithm::CA_DMAR_RW &&
                 config.assignment_policy == AssignmentPolicy::CapacityWeighted) {
-                std::vector<Position> tasks = known_tasks;
                 const std::vector<Assignment> assignments = capacity_weighted_assign(
-                    state.environment(), state.agents(), order, tasks, config.alpha);
-                metrics.rejected_assignments += tasks.size() - assignments.size();
+                    state.environment(), state.agents(), order, known_tasks, config.alpha);
+                metrics.rejected_assignments += known_tasks.size() - assignments.size();
                 for (const Assignment& assignment : assignments) {
                     assigned_tasks[assignment.agent_index].push_back(assignment.task);
                     if (config.debug_logging) {
@@ -231,6 +216,11 @@ Metrics run_simulation(SimulationState state, const SimulatorConfig& config) {
                     }
                 }
             }
+            if (config.algorithm == Algorithm::CA_DMAR_RW) {
+                for (const std::vector<Position>& tasks : assigned_tasks) {
+                    metrics.task_assignments += tasks.size();
+                }
+            }
             const BasePolicy base_policy = [&](const SimulationState& current, std::size_t index) {
                 return greedy_control(
                     current, index, known_tasks, assigned_tasks[index], capacity_aware);
@@ -243,143 +233,159 @@ Metrics run_simulation(SimulationState state, const SimulatorConfig& config) {
                 RolloutConfig rollout_config;
                 rollout_config.known_tasks = known_tasks;
                 rollout_config.horizon = state.environment().rows() + state.environment().columns();
-                const RolloutResult rollout = sequential_rollout(
+                rollout_config.capacity_constrained = capacity_aware;
+                RolloutResult rollout = sequential_rollout(
                     state, order, base_policy, rollout_config);
-                bool moved = false;
+                ++metrics.rollout_invocations;
                 for (const std::size_t index : order) {
-                    if (rollout.controls[index] != state.agents()[index].position) moved = true;
-                }
-                for (const std::size_t index : order) {
-                    round_controls[index] = moved
-                        ? rollout.controls[index]
-                        : base_policy(state, index);
+                    agent_trajectories[index] = std::move(rollout.trajectories[index]);
+                    execution_steps = std::max(
+                        execution_steps, agent_trajectories[index].size());
                 }
             }
         }
-        for (std::size_t index = 0; index < state.agents().size(); ++index) {
-            if (!state.agents()[index].can_perform_task()) {
-                ++metrics.exhausted_agent_rounds;
-                if (clustered[index]) ++metrics.exhausted_clustered_rounds;
-                for (const Position cell : state.environment().view(
-                         state.agents()[index].position, state.agents()[index].sensing_radius)) {
-                    if (state.environment().has_task(cell)) {
-                        ++metrics.tasks_seen_by_exhausted_agents;
-                        break;
-                    }
-                }
-            }
-            if (clustered[index]) continue;
-            const bool exhausted = !state.agents()[index].can_perform_task();
-            // Baseline: exhausted agents idle. CA-DMAR-R: they keep exploring (random walk)
-            // so they still contribute sensing and relaying; they never wait on a task since
-            // they cannot serve it.
-            if (exhausted && (!capacity_aware ||
-                              config.exhausted_exploration == ExhaustedExploration::Stop)) continue;
-            Position next = state.agents()[index].position;
-            if (exhausted && config.exhausted_exploration == ExhaustedExploration::Frontier) {
-                next = deterministic_frontier_step(state, index);
-            } else if (exhausted || !task_in_view(state, state.agents()[index])) {
-                next = state.environment().random_legal_move(next, random);
-            }
-            round_controls[index] = next;
-        }
-        if (config.debug_logging) {
-            std::size_t reachable_unresolved = 0;
-            for (int row = 0; row < state.environment().rows(); ++row) {
-                for (int column = 0; column < state.environment().columns(); ++column) {
-                    const Position task{row, column};
-                    if (!state.environment().has_task(task)) continue;
-                    bool reachable = false;
-                    for (const Agent& agent : state.agents()) {
-                        if (agent.can_perform_task() &&
-                            state.environment().shortest_distance(agent.position, task).has_value()) {
-                            reachable = true;
-                            break;
-                        }
-                    }
-                    if (reachable) ++reachable_unresolved;
-                }
-            }
-            std::cerr << "round " << (round + 1) << " clusters=" << clusters.size()
-                      << " unresolved=" << state.environment().unresolved_tasks()
-                      << " eligible_reachable_unresolved=" << reachable_unresolved << '\n';
-            for (const Cluster& cluster : clusters) {
-                std::cerr << "  cluster leader=" << cluster.leader_id << " members=";
-                for (const std::size_t index : cluster.agent_indices)
-                    std::cerr << state.agents()[index].id << ' ';
-                std::cerr << '\n';
+        for (std::size_t step = 0;
+             step < execution_steps && round < config.max_rounds &&
+             state.environment().unresolved_tasks() > 0 &&
+             (!capacity_aware || total_remaining_capacity(state) > 0);
+             ++step) {
+            std::vector<Control> controls(agent_count);
+            for (std::size_t index = 0; index < agent_count; ++index) {
+                controls[index] = state.agents()[index].position;
             }
             for (std::size_t index = 0; index < agent_count; ++index) {
                 const Agent& agent = state.agents()[index];
                 const bool exhausted = !agent.can_perform_task();
-                const bool sees_task = task_in_view(state, agent);
-                const bool planning_member = clustered[index];
-                const bool actual_member = map_contributors[index];
-                const bool moved = round_controls[index] != agent.position;
-                const char* branch = planning_member
-                    ? (exhausted ? "clustered-exhausted-hold" : "cluster-rollout")
-                    : (exhausted
-                           ? (config.exhausted_exploration == ExhaustedExploration::Frontier
-                                  ? "unclustered-exhausted-frontier"
-                                  : (config.exhausted_exploration == ExhaustedExploration::Stop
-                                         ? "unclustered-exhausted-stop"
-                                         : "unclustered-exhausted-random"))
-                           : "unclustered-capable-random");
-                const bool random_branch =
-                    !planning_member && (std::string(branch) == "unclustered-exhausted-random" ||
-                                         std::string(branch) == "unclustered-capable-random");
-                std::cerr << "  agent=" << agent.id << " pos=(" << agent.position.row << ','
-                          << agent.position.column << ") remaining=" << agent.remaining_capacity
-                          << " cluster_id=" << member_cluster_ids[index]
-                          << " map_member=" << actual_member
-                          << " planning_member=" << planning_member
-                          << " task_visible=" << sees_task
-                          << " branch=" << branch
-                          << " random_steps=" << (random_branch && moved ? 1 : 0)
-                          << " control=(" << round_controls[index].row << ','
-                          << round_controls[index].column << ")\n";
-            }
-        }
-        const SimulationState before = state;
-        state = apply_controls(state, round_controls);
-        for (const Agent& agent : state.agents()) state.observe(agent);
-        metrics.movement_cost += step_cost(before, state);
-        metrics.rounds = round + 1;
-        if (config.debug_logging) {
-            std::cerr << "  task-progress unresolved-before=" << before.environment().unresolved_tasks()
-                      << " unresolved-after=" << state.environment().unresolved_tasks()
-                      << " completed-this-round="
-                      << (before.environment().unresolved_tasks() -
-                          state.environment().unresolved_tasks()) << '\n';
-        }
-        for (std::size_t index = 0; index < agent_count; ++index) {
-            const Agent& old_agent = before.agents()[index];
-            const Agent& new_agent = state.agents()[index];
-            const bool moved = old_agent.position != new_agent.position;
-            const bool task_serving = clustered[index] && old_agent.can_perform_task();
-            if (moved) {
-                ++metrics.movement_by_agent[index];
-                if (old_agent.can_perform_task()) ++metrics.eligible_movement_by_agent[index];
-                else {
-                    ++metrics.exhausted_movement_by_agent[index];
-                    if (clustered[index]) ++metrics.exhausted_clustered_movement_by_agent[index];
-                    else ++metrics.exhausted_unclustered_movement_by_agent[index];
+                if (exhausted) {
+                    ++metrics.exhausted_agent_rounds;
+                    if (clustered[index]) ++metrics.exhausted_clustered_rounds;
+                    for (const Position cell : state.environment().view(
+                             agent.position, agent.sensing_radius)) {
+                        if (state.environment().has_task(cell)) {
+                            ++metrics.tasks_seen_by_exhausted_agents;
+                            break;
+                        }
+                    }
                 }
-                if (task_serving) ++metrics.task_serving_movement_by_agent[index];
-                else ++metrics.exploration_movement_by_agent[index];
+                if (clustered[index]) {
+                    if (execute_planned_trajectories) {
+                        if (step < agent_trajectories[index].size()) {
+                            controls[index] = agent_trajectories[index][step];
+                        }
+                    } else {
+                        controls[index] = round_controls[index];
+                    }
+                    continue;
+                }
+
+                if (exhausted && (!capacity_aware ||
+                                  config.exhausted_exploration == ExhaustedExploration::Stop)) {
+                    continue;
+                }
+                if (exhausted && config.exhausted_exploration == ExhaustedExploration::Frontier) {
+                    controls[index] = deterministic_frontier_step(state, index);
+                } else if (exhausted || !state.environment().has_task_in_view(
+                               agent.position, agent.sensing_radius)) {
+                    controls[index] = state.environment().random_legal_move(agent.position, random);
+                }
             }
-            metrics.observed_traversable_cells = state.observed_traversable_cells();
-            if (old_agent.can_perform_task() &&
-                before.environment().has_task(new_agent.position) &&
-                !state.environment().has_task(new_agent.position)) {
-                ++metrics.completed_tasks_by_agent[index];
+
+            for (const Cluster& cluster : clusters) {
+                ++metrics.rounds_with_clusters;
+                metrics.max_cluster_size =
+                    std::max(metrics.max_cluster_size, cluster.agent_indices.size());
+                for (const std::size_t member : cluster.agent_indices) {
+                    ++metrics.cluster_memberships;
+                    ever_clustered[member] = true;
+                    if (!state.agents()[member].can_perform_task()) {
+                        ++metrics.exhausted_cluster_memberships;
+                    }
+                }
             }
+
             if (config.debug_logging) {
-                std::cerr << "  result agent=" << new_agent.id << " pos=(" << new_agent.position.row
-                          << ',' << new_agent.position.column << ") remaining="
-                          << new_agent.remaining_capacity << " moved=" << moved
-                          << " mode=" << (task_serving ? "task-serving" : "exploration")
-                          << " cumulative-movement=" << metrics.movement_by_agent[index] << '\n';
+                std::size_t reachable_unresolved = 0;
+                for (int row = 0; row < state.environment().rows(); ++row) {
+                    for (int column = 0; column < state.environment().columns(); ++column) {
+                        const Position task{row, column};
+                        if (!state.environment().has_task(task)) continue;
+                        bool reachable = false;
+                        for (const Agent& agent : state.agents()) {
+                            if (agent.can_perform_task() &&
+                                state.environment().shortest_distance(agent.position, task).has_value()) {
+                                reachable = true;
+                                break;
+                            }
+                        }
+                        if (reachable) ++reachable_unresolved;
+                    }
+                }
+                std::cerr << "round " << (round + 1) << " clusters=" << clusters.size()
+                          << " unresolved=" << state.environment().unresolved_tasks()
+                          << " eligible_reachable_unresolved=" << reachable_unresolved << '\n';
+                for (const Cluster& cluster : clusters) {
+                    std::cerr << "  cluster leader=" << cluster.leader_id << " members=";
+                    for (const std::size_t index : cluster.agent_indices)
+                        std::cerr << state.agents()[index].id << ' ';
+                    std::cerr << '\n';
+                }
+                for (std::size_t index = 0; index < agent_count; ++index) {
+                    const Agent& agent = state.agents()[index];
+                    const bool sees_task = state.environment().has_task_in_view(
+                        agent.position, agent.sensing_radius);
+                    const bool moved = controls[index] != agent.position;
+                    std::cerr << "  agent=" << agent.id << " pos=(" << agent.position.row << ','
+                              << agent.position.column << ") remaining=" << agent.remaining_capacity
+                              << " cluster_id=" << member_cluster_ids[index]
+                              << " map_member=" << map_contributors[index]
+                              << " planning_member=" << clustered[index]
+                              << " task_visible=" << sees_task
+                              << " control=(" << controls[index].row << ','
+                              << controls[index].column << ") moved=" << moved << '\n';
+                }
+            }
+
+            const SimulationState before = state;
+            state = apply_controls(state, controls);
+            for (const Agent& agent : state.agents()) state.observe(agent);
+            metrics.movement_cost += movement_cost(before, state);
+            metrics.observed_traversable_cells = state.observed_traversable_cells();
+            ++round;
+            if (config.debug_logging) {
+                std::cerr << "  task-progress unresolved-before=" << before.environment().unresolved_tasks()
+                          << " unresolved-after=" << state.environment().unresolved_tasks()
+                          << " completed-this-round="
+                          << (before.environment().unresolved_tasks() -
+                              state.environment().unresolved_tasks()) << '\n';
+            }
+            for (std::size_t index = 0; index < agent_count; ++index) {
+                const Agent& old_agent = before.agents()[index];
+                const Agent& new_agent = state.agents()[index];
+                const bool moved = old_agent.position != new_agent.position;
+                const bool task_serving = clustered[index] && old_agent.can_perform_task();
+                if (moved) {
+                    ++metrics.movement_by_agent[index];
+                    if (old_agent.can_perform_task()) ++metrics.eligible_movement_by_agent[index];
+                    else {
+                        ++metrics.exhausted_movement_by_agent[index];
+                        if (clustered[index]) ++metrics.exhausted_clustered_movement_by_agent[index];
+                        else ++metrics.exhausted_unclustered_movement_by_agent[index];
+                    }
+                    if (task_serving) ++metrics.task_serving_movement_by_agent[index];
+                    else ++metrics.exploration_movement_by_agent[index];
+                }
+                if (old_agent.can_perform_task() &&
+                    before.environment().has_task(new_agent.position) &&
+                    !state.environment().has_task(new_agent.position)) {
+                    ++metrics.completed_tasks_by_agent[index];
+                }
+                if (config.debug_logging) {
+                    std::cerr << "  result agent=" << new_agent.id << " pos=(" << new_agent.position.row
+                              << ',' << new_agent.position.column << ") remaining="
+                              << new_agent.remaining_capacity << " moved=" << moved
+                              << " mode=" << (task_serving ? "task-serving" : "exploration")
+                              << " cumulative-movement=" << metrics.movement_by_agent[index] << '\n';
+                }
             }
         }
     }
@@ -390,10 +396,13 @@ Metrics run_simulation(SimulationState state, const SimulatorConfig& config) {
         if (value) ++metrics.unique_clustered_agents;
     }
     metrics.execution_capacity_violations = state.capacity_violations();
+    metrics.rounds = round;
     for (const Agent& agent : state.agents()) {
         metrics.initial_capacity += agent.initial_capacity;
         metrics.remaining_capacity += agent.remaining_capacity;
     }
+    metrics.runtime_ms = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - simulation_start).count();
     return metrics;
 }
 

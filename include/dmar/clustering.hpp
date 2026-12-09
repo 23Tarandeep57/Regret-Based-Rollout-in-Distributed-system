@@ -7,12 +7,6 @@
 
 namespace dmar {
 
-struct PositionLess {
-    bool operator()(Position left, Position right) const {
-        return left.row != right.row ? left.row < right.row : left.column < right.column;
-    }
-};
-
 struct Cluster {
     int leader_id = 0;
     std::vector<std::size_t> agent_indices;

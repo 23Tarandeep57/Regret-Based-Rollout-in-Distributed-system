@@ -6,7 +6,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <iosfwd>
 #include <vector>
 
 namespace dmar {
@@ -51,6 +50,11 @@ struct Metrics {
     int initial_capacity = 0;
     int remaining_capacity = 0;
     int rounds = 0;
+    std::size_t planning_epochs = 0;
+    std::size_t rollout_invocations = 0;
+    std::size_t map_aggregations = 0;
+    std::size_t task_assignments = 0;
+    double runtime_ms = 0.0;
     std::vector<std::size_t> completed_tasks_by_agent;
     std::vector<int> movement_by_agent;
     std::vector<int> eligible_movement_by_agent;

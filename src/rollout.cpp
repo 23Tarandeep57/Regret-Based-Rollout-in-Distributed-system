@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <set>
 #include <utility>
 
 namespace dmar {
@@ -17,14 +18,6 @@ Control base_control(const SimulationState& state, std::size_t agent_index, cons
     return agent.position;
 }
 
-double movement_cost(const SimulationState& before, const SimulationState& after) {
-    double cost = 0.0;
-    for (std::size_t index = 0; index < before.agents().size(); ++index) {
-        cost += before.agents()[index].position == after.agents()[index].position ? 0.0 : 1.0;
-    }
-    return cost;
-}
-
 int remaining_known(
     const SimulationState& state, const std::vector<Position>& known_tasks) {
     int remaining = 0;
@@ -34,49 +27,57 @@ int remaining_known(
     return remaining;
 }
 
-}  // namespace
-
-SimulationState apply_controls(const SimulationState& state, const std::vector<Control>& controls) {
-    SimulationState next = state;
-    for (std::size_t index = 0; index < next.agents().size(); ++index) {
-        const Position requested = index < controls.size() ? controls[index] : next.agents()[index].position;
-        const auto legal_moves = next.environment().legal_moves(next.agents()[index].position);
-        if (std::find(legal_moves.begin(), legal_moves.end(), requested) != legal_moves.end()) {
-            next.agents()[index].position = requested;
-        }
+std::vector<int> state_signature(
+    const SimulationState& state, const std::vector<Position>& known_tasks) {
+    std::vector<int> signature;
+    signature.reserve(state.agents().size() * 3 + known_tasks.size());
+    for (const Agent& agent : state.agents()) {
+        signature.push_back(agent.position.row);
+        signature.push_back(agent.position.column);
+        signature.push_back(agent.remaining_capacity);
     }
-    for (Agent& agent : next.agents()) {
-        if (agent.can_perform_task()) next.complete_task(agent);
+    for (const Position task : known_tasks) {
+        signature.push_back(state.environment().has_task(task) ? 1 : 0);
     }
-    return next;
+    return signature;
 }
 
-RolloutResult sequential_rollout(
+struct ControlSelection {
+    std::vector<Control> controls;
+};
+
+ControlSelection select_controls(
     const SimulationState& state,
     const std::vector<std::size_t>& agent_order,
     const BasePolicy& base_policy,
-    RolloutConfig config) {
-    RolloutResult result;
-    result.controls.resize(state.agents().size());
+    const RolloutConfig& config) {
+    ControlSelection selection;
+    selection.controls.resize(state.agents().size());
     for (std::size_t index = 0; index < state.agents().size(); ++index) {
-        result.controls[index] = state.agents()[index].position;
+        selection.controls[index] = state.agents()[index].position;
     }
     for (std::size_t pos = 0; pos < agent_order.size(); ++pos) {
         const std::size_t selected_index = agent_order[pos];
         double best_cost = std::numeric_limits<double>::infinity();
         Control best_control = state.agents()[selected_index].position;
         const Control current_control = best_control;
-        std::vector<Control> candidate_controls = state.environment().legal_moves(best_control);
-        candidate_controls.push_back(best_control);
+        std::vector<Control> candidate_controls;
+        if (config.capacity_constrained &&
+            !state.agents()[selected_index].can_perform_task()) {
+            candidate_controls.push_back(current_control);
+        } else {
+            candidate_controls = state.environment().legal_moves(best_control);
+            candidate_controls.push_back(best_control);
+        }
         for (const Control candidate : candidate_controls) {
-            std::vector<Control> controls = result.controls;
-            controls[selected_index] = candidate;
+            std::vector<Control> candidate_joint_controls = selection.controls;
+            candidate_joint_controls[selected_index] = candidate;
             for (std::size_t later = pos + 1; later < agent_order.size(); ++later) {
-                controls[agent_order[later]] = base_control(
+                candidate_joint_controls[agent_order[later]] = base_control(
                     state, agent_order[later], base_policy);
             }
 
-            SimulationState future = apply_controls(state, controls);
+            SimulationState future = apply_controls(state, candidate_joint_controls);
             double cost = movement_cost(state, future);
             for (int step = 0;
                  step < config.horizon && remaining_known(future, config.known_tasks) > 0;
@@ -106,8 +107,55 @@ RolloutResult sequential_rollout(
                 best_control = candidate;
             }
         }
-        result.controls[selected_index] = best_control;
-        result.estimated_cost += best_cost;
+        selection.controls[selected_index] = best_control;
+    }
+    return selection;
+}
+
+}  // namespace
+
+SimulationState apply_controls(const SimulationState& state, const std::vector<Control>& controls) {
+    SimulationState next = state;
+    for (std::size_t index = 0; index < next.agents().size(); ++index) {
+        const Position requested = index < controls.size() ? controls[index] : next.agents()[index].position;
+        const auto legal_moves = next.environment().legal_moves(next.agents()[index].position);
+        if (std::find(legal_moves.begin(), legal_moves.end(), requested) != legal_moves.end()) {
+            next.agents()[index].position = requested;
+        }
+    }
+    for (Agent& agent : next.agents()) {
+        if (agent.can_perform_task()) next.complete_task(agent);
+    }
+    return next;
+}
+
+RolloutResult sequential_rollout(
+    const SimulationState& state,
+    const std::vector<std::size_t>& agent_order,
+    const BasePolicy& base_policy,
+    const RolloutConfig& config) {
+    RolloutResult result;
+    result.trajectories.resize(state.agents().size());
+    SimulationState planned = state;
+    std::set<std::vector<int>> visited_states;
+    visited_states.insert(state_signature(planned, config.known_tasks));
+    while (remaining_known(planned, config.known_tasks) > 0) {
+        const ControlSelection selection =
+            select_controls(planned, agent_order, base_policy, config);
+        const std::vector<Control>& controls = selection.controls;
+        const SimulationState next = apply_controls(planned, controls);
+        for (const std::size_t index : agent_order) {
+            result.trajectories[index].push_back(controls[index]);
+        }
+
+        const bool moved = movement_cost(planned, next) > 0.0;
+        const bool completed_known_task =
+            remaining_known(next, config.known_tasks) <
+            remaining_known(planned, config.known_tasks);
+        planned = next;
+        const bool repeated_state =
+            !visited_states.insert(state_signature(planned, config.known_tasks)).second;
+        if ((!moved && !completed_known_task) || repeated_state) break;
     }
     return result;
 }

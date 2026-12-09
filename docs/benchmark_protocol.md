@@ -4,7 +4,7 @@
 paper:
 
 - grid sides 10, 20, ..., 80;
-- 20% of non-boundary cells designated as obstacles uniformly at random;
+- 20% of grid cells designated as obstacles uniformly at random;
 - agent count equal to the grid side;
 - agent-to-task ratios 1:2, 1:1, and 2:1;
 - uniform random task and agent positions;
@@ -43,21 +43,23 @@ constrained benchmark runs.
 The ninth argument selects the CA-DMAR-R SOAC policy:
 `0` preserves the current capacity-aware behavior, `1` keeps exhausted agents
 as communication/map members while excluding them from task planning, and `2`
-uses original-style capacity-unaware SOAC membership with capacity still
-enforced during assignment/completion. These are controlled experimental
-comparisons; the default remains `0`.
+disables pressure-guided recruitment while planning with eligible members.
+CA-DMAR-R still excludes exhausted agents from leader election in every mode;
+capacity remains enforced during assignment and completion.
 
 For the controlled SOAC ablation, use modes:
 
 - `0`: A, current capacity-aware SOAC with capacity-weighted assignment;
-- `3`: B, all-agent SOAC with all cluster members entering rollout;
-- `2`: C, all-agent SOAC with only eligible members entering rollout;
-- `3` with assignment mode `1`: D, all-agent SOAC with greedy capacity assignment.
+- `3`: B, allow all recruited cluster members into rollout;
+- `2`: C, allow only eligible members into rollout;
+- `3` with assignment mode `1`: D, use greedy capacity assignment with all
+  recruited cluster members passed to rollout.
 
 The tenth argument selects assignment mode: `0` is capacity-weighted and `1`
 is greedy capacity-constrained assignment. Additional CSV fields report unique
-clustered agents, cluster rounds, dissolution count, exhausted clustered-agent
-rounds, exhausted-agent rounds, and task observations by exhausted agents.
+clustered agents, cluster-rounds, dissolution count, exhausted
+clustered-agent-rounds, exhausted-agent rounds, and task observations by
+exhausted agents.
 
 The CSV includes movement cost, completed and unresolved tasks, rounds,
 movement breakdowns, and observed traversable-cell coverage.

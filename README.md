@@ -1,49 +1,55 @@
-Proposed solution details - https://docs.google.com/document/d/1H9iBHOUo-DxjXVHIbuHGcFhOiLCdhyu_p5ek8Bvi4eQ/edit?usp=sharing
+Proposed solution details - https://docs.google.com/document/d/1iT5MjyGeGwM8nVkE8rHLhFULIbla51f7MTbxYFSnWcs/edit?usp=sharing
 
-This work is extention of the problem posed in the paper : https://arxiv.org/abs/2305.15596
+This project extends the problem studied in the paper:
+https://arxiv.org/abs/2305.15596
 
-This repository contains a benchmark for Greedy exploration, DMAR(original paper), and
-capacity-aware CA-DMAR-R (The proposed solution).
+This repository benchmarks Greedy exploration, DMAR from the paper, and the
+proposed capacity-aware CA-DMAR-R variant.
 
 ## Requirements
 
 - CMake 3.16 or newer
 - A C++17 compiler
 
-## Run the complete experiment
+## Run the benchmarks
 
 From the repository root:
 
     chmod +x run_benchmark.sh
     ./run_benchmark.sh
 
-The script builds dmar_benchmark and writes these nine files:
+The runner builds `dmar_benchmark`. With no mode argument it runs `standard`,
+generating nine CSV files in the repository root, named
+`benchmark-<side>x<side>-alpha-<alpha>.csv`. Benchmark results are generated
+locally and are not checked in.
 
-    benchmark-10x10-alpha-0.25.csv
-    benchmark-10x10-alpha-0.5.csv
-    benchmark-10x10-alpha-0.75.csv
-    benchmark-20x20-alpha-0.25.csv
-    benchmark-20x20-alpha-0.5.csv
-    benchmark-20x20-alpha-0.75.csv
-    benchmark-30x30-alpha-0.25.csv
-    benchmark-30x30-alpha-0.5.csv
-    benchmark-30x30-alpha-0.75.csv
+The runner accepts a mode so all experiment commands live in one script:
 
-Each command uses:
+```bash
+./run_benchmark.sh standard              # default; complete standard dataset
+./run_benchmark.sh capacity-spread       # three capacity profiles at alpha=0.5
+./run_benchmark.sh capacity-alpha-matrix # three profiles at alpha=0, 0.5, 1
+./run_benchmark.sh all                   # run all benchmark modes
+```
 
-- 5 generated instances
-- 3 runs per instance
-- map sides from 10 to the requested maximum side
-- sensing radius 1 through 8
-- 5,000 simulation steps maximum
-- alpha values 0.25, 0.5, and 0.75
-- exhausted-agent mode 1
-- current SOAC policy and capacity-weighted assignment
+`standard` creates the nine standard CSVs and includes the `dmar_le` rows. The
+two capacity modes each write three separate 30x30 CSVs.
+`capacity-spread` uses alpha 0.5; its results overlap with the alpha 0.5 slice
+of `capacity-alpha-matrix`. The matrix mode computes `dmar_le` once per
+capacity profile and reuses those rows at each alpha; it recomputes only
+CA-DMAR-R for each alpha. `all` runs standard and both capacity modes.
+
+Default settings:
+
+- `standard`: 5 instances, 3 runs per instance, sides 10/20/30, radii 1-8,
+  5,000 rounds maximum, and alpha 0.25/0.5/0.75
+- capacity modes: 10 instances, 3 runs per instance, 30x30 maps, radii 1-8,
+  5,000 rounds maximum, and 10 agents with 5 tasks per agent
 
 ## Mode definitions
 
-The exhausted-agent mode controls what an agent does after its remaining
-capacity reaches zero:
+For CA-DMAR-R, the exhausted-agent mode controls what an agent does after its
+remaining capacity reaches zero:
 
 - mode 0: the exhausted agent continues random exploration
 - mode 1: the exhausted agent stops moving, but still participates in
@@ -53,7 +59,7 @@ capacity reaches zero:
 The benchmark script uses exhausted-agent mode 1. This enforces the capacity
 constraint: an exhausted agent is not dispatched for task completion or task
 movement, but remains available to contribute observations and map
-aggregation.
+aggregation. Non-CA algorithms keep exhausted agents stationary.
 
 ## The SOAC mode controls cluster membership behavior:
 
@@ -69,50 +75,62 @@ aggregation.
 
 The benchmark script uses SOAC mode 0 and assignment mode 0.
 
-The script runs the benchmark separately for maximum sides 10, 20, and 30.
-Therefore each output file contains only its named map size. The executable
-prints progress to stderr and CSV data to stdout.
+Each standard output file contains only its named map size, and the runner now
+limits each invocation to that size rather than recalculating smaller maps.
+The executable prints progress to stderr and CSV data to stdout.
 
 The script avoids redundant alpha runs: Greedy, DMAR, and `dmar_le` are
 computed once and reused, while CA-DMAR-R is computed separately for each
-alpha. The executable's final optional argument controls this selection:
+alpha. The executable's 14th positional argument, `algorithm_mode`, controls
+this selection:
 `0` runs all algorithms, `1` runs only CA-DMAR-R, and `2` runs only the
-non-CA baselines; `3` runs only `dmar_le`.
+non-CA baselines; `3` runs only `dmar_le`; `4` runs `dmar_le` and CA-DMAR-R.
 
-An optional fifteenth argument sets a custom tasks-per-agent ratio for a
-focused run. For example, append `10` to run only the 10-tasks-per-agent
-scenario instead of the default three ratios.
-
-If the existing benchmark CSVs already contain the original algorithms, use
-`add_dmar_le.sh` to calculate and append only the new ablation:
+The executable's 15th positional argument sets a custom tasks-per-agent ratio.
+For example, the following direct invocation runs the 30x30, 10-agent,
+10-tasks-per-agent uniform-capacity scenario:
 
 ```bash
-./add_dmar_le.sh
+./build/dmar_benchmark 30 5 3 5000 8 0.5 1 0 0 0 0 -1 0 0 10 30 10 0
 ```
 
-The script is idempotent and skips files that already contain the expected
-`dmar_le` rows.
+### Environment variables
 
-Optional environment variables
+`INSTANCES`, `RUNS`, `MAX_ROUNDS`, and `MAX_SENSING_RADIUS` override the
+defaults for any mode. For example:
 
-The defaults can be changed without editing the script:
+    INSTANCES=10 RUNS=5 MAX_ROUNDS=5000 MAX_SENSING_RADIUS=8 ./run_benchmark.sh standard
 
-    INSTANCES=10 RUNS=5 MAX_ROUNDS=5000 MAX_SENSING_RADIUS=8 ./run_benchmark.sh
-
-The benchmark can take a long time, especially for 30x30 maps.
+The full benchmark can take a long time, especially for 30x30 maps.
 
 ## Meaning of rounds
 
-One round is one actual simulation step. During a round the simulator forms
-clusters, aggregates local maps, assigns eligible agents, computes controls,
-moves the agents, and completes tasks at their new positions.
+One round is one actual movement step. Rollout algorithms form clusters,
+aggregate maps, assign tasks, and plan complete trajectories at the start of
+a planning epoch, then execute one control per agent per physical round until
+the plans finish or the run stops. Greedy chooses controls and replans every
+round.
 
-The rollout horizon contains hypothetical future simulations. Those
-hypothetical steps do not increment the reported rounds.
+The rollout horizon estimates cost-to-go during planning. Those hypothetical
+steps do not increment the reported rounds and do not cap trajectory execution.
+
+## Meaning of Regret 0_o
+Same as life :<
+Regret measures how much a task depends on its best agent. For each task, the algorithm estimates the extra route cost of assigning it to each eligible agent.
+
+Task	Extra cost for A	Extra cost for B	Regret
+X	        4	                    5	            1
+Y	        2	                    12	            10
+
+Task Y has higher regret: A is much better for it, so the algorithm assigns Y first to A. That leaves B available for X. If X went to A first, Y might be forced onto B, making the total estimated cost much higher.
+
+***regret prioritizes which task to assign next; the capacity-weighted cost helps choose which agent gets it.***
+
 
 ## Algorithm pseudocode
 
-The following summarizes one real simulation round. `DMAR-LE` uses the
+The following summarizes one planning epoch and its physical execution
+steps. `DMAR-LE` uses the
 exhausted-agent leader restriction but skips CA-DMAR-R's capacity-pressure
 joining and capacity-weighted task assignment.
 
@@ -149,22 +167,46 @@ joining and capacity-weighted task assignment.
                     decrement provisional agent capacity
 
             run sequential rollout with the cluster's current task knowledge
-            choose the next control for each planned agent
+            at each predicted state, select the next joint control
+            continue planning until known tasks are completed or progress stops
 
-        choose exploration controls for unclustered agents
-        execute one movement step for all agents
-        complete tasks reached by agents with remaining capacity
-        update observations and repeat
+        if DMAR, DMAR-LE, or CA-DMAR-R:
+            while cached trajectory steps remain, tasks remain, and
+                  the round limit allows:
+                for each clustered agent:
+                    execute its cached control for this physical step,
+                        or wait if its trajectory has ended
+                choose exploration controls for unclustered agents
+                apply all agents' controls for one physical round
+                complete tasks reached and update observations
+                increment the physical-round counter
+        else:  # Greedy
+            choose controls and execute one movement step
+            update observations and increment physical rounds
+        re-form clusters at the next planning epoch
 
-The temporary task routes in CA-DMAR-R guide assignment; they are not executed
-as fixed paths. The rollout simulates ahead, but only its selected next-step
-controls are applied in each real round. During the special cluster-merging
-phase above, the merge rule uses leader ID rather than capacity pressure.
+The temporary task routes in CA-DMAR-R guide task assignment; they are
+preferences, not fixed paths or hard ownership. DMAR, DMAR-LE, and CA-DMAR-R
+now generate controls across successive predicted states and execute the
+resulting per-agent trajectories before forming clusters again. The rollout
+horizon estimates cost-to-go at each predicted state; it does not cap the
+executed trajectory. Capacity-constrained rollout agents wait after their
+predicted remaining capacity reaches zero, and actual task completion remains
+capacity-checked. Newly discovered tasks are included at the next planning
+epoch, though an agent may complete one if its current trajectory reaches it.
+This is not a full reproduction of the paper's distributed synchronized
+protocol. During the special cluster-merging phase above, the merge rule uses
+leader ID rather than capacity pressure.
 
 ## Important CSV fields
 
 - movement_cost: total agent-cell movements during a run
 - rounds: actual simulation steps used
+- planning_epochs: number of planning cycles started
+- rollout_invocations: calls to the rollout planner
+- map_aggregations: number of per-cluster local-map aggregations
+- task_assignments: assignment operations by CA-DMAR-R, including reassignments
+- runtime_ms: wall-clock duration of the simulation call
 - completed_tasks: tasks completed before stopping
 - unresolved_tasks: tasks remaining at the end
 - rejected_assignments: assignment requests rejected by the capacity-aware
@@ -175,160 +217,94 @@ phase above, the merge rule uses leader ID rather than capacity pressure.
   clustered
 - tasks_seen_by_exhausted_agents: tasks observed by exhausted agents
 
-An agent with zero remaining capacity can still participate in clustering and
-map aggregation. It must not be dispatched for task completion or movement.
+In stop mode, an agent with zero remaining capacity can still participate in
+clustering and map aggregation, but is not dispatched for movement or task
+completion. Other exhausted-agent exploration modes allow movement while
+capacity checks still prevent task completion.
 
-## Current results
+## Standard benchmark results
 
-The EDA notebook (`benchmark_eda.ipynb`) analyzes the nine benchmark files:
-12,960 rows, 45 independent map layouts (15 per map side), eight sensing
-radii, three runs per scenario, and a 5,000-round cap. Confidence intervals
-in the notebook are bootstrapped over the 45 layouts rather than over
-individual rows, because radii and runs reuse each layout.
+The standard EDA analyzes nine CSVs: 12,960 rows across 45 independent
+map-layout/task-density instances (15 per grid size), eight sensing radii,
+three runs per scenario, and a 5,000-round cap. Rollout algorithms plan
+complete trajectories in planning epochs and execute the cached controls over
+physical rounds. The EDA bootstraps across the 45 independent instances;
+radii and repeated runs of the same layout are not treated as independent.
 
-The following results are instance-level means. Movement is total movement per
-run, not movement per round.
+| Algorithm | Completion | Mean unresolved tasks | Mean rounds | Mean movement |
+|---|---:|---:|---:|---:|
+| Greedy | 58.3% | 1.132 | 2,864 | 3,069 |
+| DMAR | 63.1% | 0.797 | 2,654 | 3,163 |
+| DMAR-LE | 81.5% | 0.343 | 1,969 | 3,422 |
+| CA-DMAR-R | 82.1% | 0.328 | 1,882 | 3,268 |
 
-All-map aggregate:
+CA-DMAR-R completion is 19.0 percentage points above DMAR (95% bootstrap
+CI: 14.3 to 23.6 points). Against DMAR-LE, the difference is only 0.6 points
+(95% CI: -1.1 to 2.2; Wilcoxon p = 0.33), so this experiment does not show a
+reliable completion improvement over that ablation. Across paired scenarios,
+CA-DMAR-R and DMAR-LE both finish in 76.6%; only CA-DMAR-R finishes in 5.4%,
+only DMAR-LE in 4.8%, and neither finishes in 13.1%.
 
-    algorithm    completion    mean unresolved tasks   mean movement
-    greedy       58.3 percent  1.132                    3069
-    dmar         60.0 percent  1.010                    3098
-    dmar_le      80.5 percent  0.370                    3616
-    ca_dmar_r    80.6 percent  0.371                    3503
+Among matched scenarios where both CA-DMAR-R and DMAR-LE finish, the
+CA-DMAR-R/DMAR-LE ratio is 0.811 for movement (95% bootstrap CI: 0.759-0.867)
+and 0.836 for rounds (CI: 0.782-0.894). Task-serving movement is similar
+(ratio 0.993, CI: 0.976-1.010).
 
-CA-DMAR-R has 20.6 percentage points higher completion than DMAR
-(95% bootstrap CI: 16.2 to 25.3 points), and is better on 39 of 45 layouts
-(tied on four and worse on two). On matched scenarios, 27% finish only with
-CA-DMAR-R, while 6.5% finish only with DMAR.
+CA-DMAR-R results by alpha:
 
-The fair ablation `dmar_le` adds only the rule that exhausted agents cannot
-be cluster leaders. It reaches 80.5% completion versus CA-DMAR-R's 80.6%
-(Statistically insignificant difference)
+| α | Completion | Mean unresolved tasks | Mean rounds | Mean movement |
+|---:|---:|---:|---:|---:|
+| 0.25 | 81.9% | 0.328 | 1,881 | 3,271 |
+| 0.50 | 81.9% | 0.326 | 1,886 | 3,269 |
+| 0.75 | 82.3% | 0.331 | 1,878 | 3,264 |
 
-Against the fair `dmar_le` baseline, among matched scenarios where both
-algorithms finish, CA-DMAR-R uses 0.90 times the total movement (**10.0%
-fewer steps**, bootstrap CI 0.845-0.961) and 0.857 times the rounds (**14.3%
-fewer rounds**, CI 0.783-0.938). On 20x20 maps the measured differences are about 16.5% fewer steps and 20.9%
-fewer rounds. Task-serving movement is 1.039 times `dmar_le`.
+Completion and rounds do not differ significantly across these alpha values
+(Friedman tests across per-instance results: p = 0.905 and p = 0.584,
+respectively). Across the three alpha values, 86.7% of scenarios have
+identical movement cost and 98.4% have the same completion outcome. Equal
+per-agent capacities at 0.5 and 1 task per agent leave no choice for the
+capacity-weighting rule; the 2-tasks-per-agent scenarios are where its
+capacity preference can affect assignment.
 
-CA-DMAR-R by alpha
+All failed runs reached the 5,000-round cap. Completion rates therefore
+describe whether a run finished, while mean rounds and movement include
+right-censored failures. Interpret those cost means alongside completion and
+the paired finisher-only comparisons above. Capacity violations are zero.
+In this dataset, exhausted-agent movement occurs in 43.6% of rows,
+exhausted-agent clustered rounds in 69.4%, and exhausted agents appear in
+cluster memberships in 99.1%. `rounds_with_clusters` counts cluster-rounds
+and can exceed `rounds`; it is not the number of physical rounds with any
+cluster.
 
-    alpha    completion
-    0.25     80.3 percent
-    0.50     80.5 percent
-    0.75     81.1 percent
+The experiment uses fixed `soac_mode`, `assignment_mode`, and
+`exhausted_exploration`; it does not isolate the effect of those settings.
+See `docs/exploratory_paths.md` for proposed diagnostics and ablations.
 
-Baseline failure rates by sensing radius were: DMAR 27% at
-radius 1 to 69% at radius 8, while CA-DMAR-R falls from 30% to 12%. On 10x10
-maps at radius 8, the corresponding rates are 87% for DMAR and 7% for
-CA-DMAR-R. At radius 6 and above, failed baseline runs contain only about 1%
-moving agent-rounds, compared with 3-4% for CA-DMAR-R.
+## capacity-alpha matrix results
 
-Three layouts failed for every algorithm in every scenario, giving an observed
-completion ceiling of approximately 93% in that dataset.
+These are the current full-trajectory results analyzed in
+[heterogeneous_capacity_alpha_eda.ipynb](./heterogeneous_capacity_alpha_eda.ipynb).
+Each capacity profile has 10 instances, 3 runs per instance, 8 sensing radii,
+and 240 rows per algorithm and α (4,320 rows total). Every scenario uses a
+30×30 map, 10 agents, and 50 tasks. Initial total capacities are 56 for
+heterogeneous (6 units of slack), 54 for moderate-spread (4 units), and 73 for
+high-spread (23 units).
 
-The benchmark gave every agent the same
-capacity (0.5, 1, or 2 tasks per agent), so `(remaining capacity / agent
-capacity)^alpha` is identical across eligible agents. Results are identical
-across alpha in all 0.5- and 1-task-per-agent scenarios; only 2-tasks-per-agent
-scenarios differ. This benchmark therefore does not test the capacity-weighted
-score.
+Completion and cap-hit figures are percentages. Mean rounds and movement are
+averages over all runs, including runs that reached the 5,000-round cap.
 
-## Additional experiments
+| Capacity profile | α | DMAR-LE completion / cap hit | CA-DMAR-R completion / cap hit | Mean rounds (LE / CA) | Mean movement (LE / CA) |
+|---|---:|---:|---:|---:|---:|
+| Heterogeneous | 0 | 72.50 / 27.50 | 74.58 / 25.42 | 2938.57 / 2858.79 | 6018.16 / 5731.10 |
+| Heterogeneous | 0.5 | 72.50 / 27.50 | 74.58 / 25.42 | 2938.57 / 2938.20 | 6018.16 / 5967.61 |
+| Heterogeneous | 1 | 72.50 / 27.50 | 72.92 / 27.08 | 2938.57 / 2992.62 | 6018.16 / 5920.18 |
+| High-spread | 0 | 97.08 / 2.92 | 97.50 / 2.50 | 1376.43 / 1339.46 | 5640.13 / 5522.57 |
+| High-spread | 0.5 | 97.08 / 2.92 | 97.50 / 2.50 | 1376.43 / 1377.55 | 5640.13 / 5742.24 |
+| High-spread | 1 | 97.08 / 2.92 | 97.50 / 2.50 | 1376.43 / 1381.82 | 5640.13 / 5821.31 |
+| Moderate-spread | 0 | 82.50 / 17.50 | 83.33 / 16.67 | 2549.57 / 2486.78 | 7535.40 / 7587.45 |
+| Moderate-spread | 0.5 | 82.50 / 17.50 | 82.50 / 17.50 | 2549.57 / 2606.57 | 7535.40 / 7753.26 |
+| Moderate-spread | 1 | 82.50 / 17.50 | 81.25 / 18.75 | 2549.57 / 2566.02 | 7535.40 / 7698.93 |
 
-The following focused experiments use different map sizes, agent counts,
-capacity profiles, or numbers of layouts than the main protocol.
-
-30x30 high-density uniform-capacity experiment:
-
-- 10 agents, 50 tasks, 5 tasks per agent
-- 2 instances, 1 run per instance, sensing radii 1-8
-- 16 rows per algorithm
-
-    algorithm    completion    cap hits    mean rounds    mean movement
-    greedy       43.8 percent  9/16        4155           7383
-    dmar         75.0 percent  4/16        3484           6983
-    dmar_le      62.5 percent  6/16        3564           6696
-    ca_dmar_r    62.5 percent  6/16        3964           6770
-
-30x30 heterogeneous-capacity experiment:
-
-- 10 agents, 50 tasks, 5 tasks per agent
-- 2 instances, 1 run per instance, sensing radii 1-8
-- total initial capacity 56
-
-    algorithm    completion    cap hits    mean rounds    mean movement
-    greedy       50.0 percent  8/16        3472           6329
-    dmar         50.0 percent  8/16        3761           7063
-    dmar_le      81.2 percent  3/16        2811           5388
-    ca_dmar_r    75.0 percent  4/16        2682           4806
-
-30x30 moderate-spread capacity/alpha matrix:
-
-- 10 agents, 50 tasks, 5 tasks per agent
-- total initial capacity 54
-- 10 instances, 3 runs per instance, sensing radii 1-8
-- `dmar_le` and CA-DMAR-R only
-- alpha values 0, 0.5, and 1
-- 240 rows per algorithm and alpha
-
-    alpha    algorithm    completion    cap hits    mean rounds    mean movement
-    0        dmar_le      69.2 percent  75/240      3051           6148
-    0        ca_dmar_r    70.0 percent  72/240      2972           5875
-    0.5      dmar_le      69.2 percent  75/240      3051           6148
-    0.5      ca_dmar_r    67.5 percent  78/240      3093           5887
-    1        dmar_le      69.2 percent  75/240      3051           6148
-    1        ca_dmar_r    69.6 percent  73/240      3072           5902
-
-For paired completed runs in this matrix, CA-DMAR-R used 4.0% fewer rounds
-at alpha 0, approximately equal rounds at alpha 0.5, and 1.9% fewer rounds
-at alpha 1. Movement was approximately 4% lower for CA-DMAR-R at all three
-alpha values.
-
-20x20 high-density file:
-
-- 20 agents, 200 tasks, 10 tasks per agent
-- 5 instances, 3 runs per instance, sensing radii 1-8
-- 438 valid rows and one null-byte-corrupted row block
-- aggregates are based on valid rows only
-
-    algorithm    completion    mean rounds    mean movement
-    greedy       28.4 percent  3972           2942
-    dmar         26.6 percent  4094           3400
-    dmar_le      70.9 percent  2439           4115
-    ca_dmar_r    70.9 percent  2434           4019
-
-Capacity and measurement caveats
-
-Across the analyzed benchmark files:
-
-- capacity violations were zero
-- exhausted-agent movement was zero
-- exhausted clustered-agent movement was zero
-- exhausted agents were counted as cluster members in 99% of rows
-- exhausted-agent rounds were present in 100% of rows
-
-The exhausted-agent counters are internally inconsistent: exhausted agents are
-counted as cluster members, but `exhausted_movement` and
-`exhausted_clustered_rounds` are zero in every row while
-`exhausted_exploration` is set everywhere. Verify these counters in the
-simulator before using them.
-
-The benchmark has zero capacity slack: total capacity equals task count, so
-each unresolved task is also one unused capacity unit. Unfinished runs are
-right-censored at 5,000 rounds; their movement and round counts are lower
-bounds. Compare cost and rounds conditionally on both algorithms finishing.
-`rounds_with_clusters` is a cluster-round count rather than a round count.
-`rejected_assignments` is heavy-tailed and includes repeated per-round
-rejections.
-
-The notebook data uses constant `soac_mode`, `assignment_mode`, and
-`exhausted_exploration`, so it contains no ablation evidence for the
-individual CA-DMAR-R modifications. See
-`docs/exploratory_paths.md` for proposed diagnostics, heterogeneous-capacity
-experiments, ablations, and higher-cap round-cap runs.
-
-Use completion rate, unresolved tasks, censoring rate, and conditional
-movement/rounds together. Uncensored movement and rounds are lower bounds for
-failed runs, and means are strongly affected by timeout outliers.
+The alpha effect is profile-dependent: CA-DMAR-R completion is stable across
+α for high-spread capacities, while the moderate-spread profile is highest at
+α = 0 and decreases as α rises. they do not establish one universally best α.
